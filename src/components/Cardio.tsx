@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Footprints, Bike, Trash2, Pencil, Mountain, Heart, Gauge, Zap, Timer } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Footprints, Bike, Trash2, Pencil, Mountain, Heart, Gauge, Zap, Timer, Camera, ImagePlus } from 'lucide-react'
+import { photoUrl, photoUrls, removeCardioPhoto, setCardioPhoto } from '../lib/photos'
 import { supabase, me } from '../supabase'
 import { Button, Card, Empty, ErrorText, Input, Segmented, SectionTitle, Sheet } from './ui'
 import { errMsg, fmtDay, isoDay, num, round } from '../lib/utils'
@@ -12,6 +13,7 @@ export type CardioSession = {
   quality_type: 'series' | 'progresiones' | 'fartlek' | 'cuestas' | 'otro' | null
   details: string | null; duration_s: number | null; distance_km: number | null; avg_pace_s: number | null
   hr_max: number | null; elevation_m: number | null; incline_pct: number | null; power_w: number | null; notes: string | null
+  photo_path?: string | null
 }
 
 export const KIND_LABEL = { trote_suave: 'Trote suave', calidad: 'Calidad', tirada_larga: 'Tirada larga' } as const
@@ -67,10 +69,17 @@ export function CardioSheet({ open, session, onClose, onSaved }: { open: boolean
   const [f, setF] = useState<Form>(empty())
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // Foto: nueva elegida, o quitar la que ya tenía
+  const [photo, setPhoto] = useState<File | null>(null)
+  const [preview, setPreview] = useState<string | null>(null)
+  const [dropPhoto, setDropPhoto] = useState(false)
+  const cam = useRef<HTMLInputElement>(null)
+  const gal = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     if (!open) return
-    setError(null)
+    setError(null); setPhoto(null); setDropPhoto(false); setPreview(null)
+    if (session?.photo_path) photoUrl(session.photo_path).then(setPreview)
     if (!session) return setF(empty())
     setF({
       sport: session.sport === 'ciclismo' ? 'ciclismo' : 'correr', day: session.day,
@@ -106,12 +115,25 @@ export function CardioSheet({ open, session, onClose, onSaved }: { open: boolean
       power_w: !run && f.power.trim() ? Math.round(num(f.power)) : null,
       notes: f.notes.trim() || null,
     }
-    const { error } = session
-      ? await supabase.from('cardio_sessions').update(row).eq('id', session.id)
-      : await supabase.from('cardio_sessions').insert(row)
+    const { data, error } = session
+      ? await supabase.from('cardio_sessions').update(row).eq('id', session.id).select('id').single()
+      : await supabase.from('cardio_sessions').insert(row).select('id').single()
+    if (error) { setBusy(false); return setError(errMsg(error).includes('cardio_sessions') ? 'Falta activar el cardio en el servidor (018-cardio.sql).' : errMsg(error)) }
+    try {
+      if (photo) await setCardioPhoto(me, data.id, photo, session?.photo_path)
+      else if (dropPhoto && session?.photo_path) await removeCardioPhoto(session.id, session.photo_path)
+    } catch (e) {
+      // La sesión ya está guardada: avisamos y cerramos para no duplicarla al volver a pulsar Guardar
+      alert(errMsg(e).includes('photo_path') ? 'La sesión se ha guardado, pero falta activar las fotos de cardio en el servidor (020-fotos-cardio.sql).' : `La sesión se ha guardado, pero la foto no: ${errMsg(e)}`)
+    }
     setBusy(false)
-    if (error) return setError(errMsg(error).includes('cardio_sessions') ? 'Falta activar el cardio en el servidor (018-cardio.sql).' : errMsg(error))
     onSaved(); onClose()
+  }
+  function pickPhoto(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setPhoto(file); setDropPhoto(false); setPreview(URL.createObjectURL(file))
   }
 
   return (
@@ -157,6 +179,26 @@ export function CardioSheet({ open, session, onClose, onSaved }: { open: boolean
         </div>
         {run && autoPace && !f.pace && <p className="text-xs text-zinc-500 -mt-2">El ritmo se calcula solo con la duración y los km. Escríbelo si quieres poner otro.</p>}
         <Input label="Notas (opcional)" placeholder="Sensaciones, zapatillas, tiempo…" value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} />
+
+        <div>
+          <div className="text-sm text-zinc-400 mb-1">Foto (opcional): la captura del reloj o de Strava, o una foto tuya</div>
+          <input ref={cam} type="file" accept="image/*" capture="environment" hidden onChange={pickPhoto} />
+          <input ref={gal} type="file" accept="image/*" hidden onChange={pickPhoto} />
+          {preview && !dropPhoto ? (
+            <div className="relative">
+              <img src={preview} alt="Foto de la sesión" className="w-full max-h-64 object-cover rounded-2xl" />
+              <div className="flex gap-2 mt-2">
+                <Button variant="secondary" className="flex-1 !min-h-10 text-sm" onClick={() => gal.current?.click()}><ImagePlus size={16} /> Cambiar</Button>
+                <Button variant="ghost" className="!min-h-10 text-sm" onClick={() => { setPhoto(null); setDropPhoto(true) }}><Trash2 size={16} /> Quitar</Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex gap-2">
+              <Button variant="secondary" className="flex-1 !min-h-11 text-sm" onClick={() => cam.current?.click()}><Camera size={16} /> Hacer foto</Button>
+              <Button variant="secondary" className="flex-1 !min-h-11 text-sm" onClick={() => gal.current?.click()}><ImagePlus size={16} /> Galería</Button>
+            </div>
+          )}
+        </div>
         <ErrorText error={error} />
         <Button className="w-full" onClick={save} disabled={busy}>{busy ? 'Guardando…' : 'Guardar'}</Button>
       </div>
@@ -194,14 +236,19 @@ export function cardioTitle(s: CardioSession) {
 export function CardioList({ refresh = 0 }: { refresh?: number }) {
   const [items, setItems] = useState<CardioSession[] | null>(null)
   const [editing, setEditing] = useState<CardioSession | null>(null)
+  const [urls, setUrls] = useState<Record<string, string>>({})
+  const [big, setBig] = useState<string | null>(null)
   const load = useCallback(async () => {
     const { data, error } = await supabase.from('cardio_sessions').select('*').eq('user_id', me).order('day', { ascending: false }).order('created_at', { ascending: false }).limit(15)
-    setItems(error ? [] : ((data as CardioSession[]) || []))
+    const list = error ? [] : ((data as CardioSession[]) || [])
+    setItems(list)
+    setUrls(await photoUrls(list.map((x) => x.photo_path).filter(Boolean) as string[]))
   }, [])
   useEffect(() => { load() }, [load, refresh])
 
   async function remove(s: CardioSession) {
     if (!confirm('¿Borrar esta sesión de cardio?')) return
+    if (s.photo_path) await removeCardioPhoto(s.id, s.photo_path)
     await supabase.from('cardio_sessions').delete().eq('id', s.id); load()
   }
 
@@ -220,6 +267,11 @@ export function CardioList({ refresh = 0 }: { refresh?: number }) {
               {s.details && <div className="text-sm text-zinc-300 truncate">{s.details}</div>}
               <CardioStats s={s} />
             </div>
+            {s.photo_path && urls[s.photo_path] && (
+              <button onClick={() => setBig(urls[s.photo_path!])} className="shrink-0" aria-label="Ver foto">
+                <img src={urls[s.photo_path]} alt="" className="h-14 w-14 rounded-xl object-cover" />
+              </button>
+            )}
             <div className="flex flex-col">
               <button onClick={() => setEditing(s)} className="h-8 w-8 text-zinc-500 flex items-center justify-center" aria-label="Editar"><Pencil size={15} /></button>
               <button onClick={() => remove(s)} className="h-8 w-8 text-zinc-600 flex items-center justify-center" aria-label="Borrar"><Trash2 size={15} /></button>
@@ -228,6 +280,11 @@ export function CardioList({ refresh = 0 }: { refresh?: number }) {
         ))}
       </div>
       <CardioSheet open={!!editing} session={editing} onClose={() => setEditing(null)} onSaved={load} />
+      {big && (
+        <div className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4" onClick={() => setBig(null)}>
+          <img src={big} alt="Foto de la sesión" className="max-h-[85vh] max-w-full rounded-2xl object-contain" />
+        </div>
+      )}
     </>
   )
 }

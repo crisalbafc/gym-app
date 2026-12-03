@@ -53,3 +53,20 @@ export async function photoUrls(paths: string[]): Promise<Record<string, string>
   const { data } = await supabase.storage.from(BUCKET).createSignedUrls(paths, 3600)
   return Object.fromEntries((data || []).filter((d) => d.signedUrl && d.path).map((d) => [d.path!, d.signedUrl as string]))
 }
+
+/** Foto de una sesión de cardio (misma carpeta privada que las de los entrenos). */
+export async function setCardioPhoto(userId: string, sessionId: string, file: File, oldPath?: string | null) {
+  const blob = await compress(file)
+  const path = `${userId}/cardio-${sessionId}-${Date.now()}.jpg`
+  const up = await supabase.storage.from(BUCKET).upload(path, blob, { contentType: 'image/jpeg' })
+  if (up.error) throw up.error
+  const { error } = await supabase.from('cardio_sessions').update({ photo_path: path }).eq('id', sessionId)
+  if (error) throw error
+  if (oldPath) await supabase.storage.from(BUCKET).remove([oldPath])
+  return path
+}
+
+export async function removeCardioPhoto(sessionId: string, path: string) {
+  await supabase.storage.from(BUCKET).remove([path])
+  await supabase.from('cardio_sessions').update({ photo_path: null }).eq('id', sessionId)
+}
