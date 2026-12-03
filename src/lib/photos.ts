@@ -41,6 +41,38 @@ export async function setPhotoShared(workoutId: string, shared: boolean) {
   if (error) throw error
 }
 
+// ---------- Fotos de las sesiones de cardio (misma carpeta, otra tabla) ----------
+
+const cardioErr = (e: unknown) => {
+  const m = String((e as { message?: string })?.message || e)
+  return /photo_(path|shared)/.test(m) ? new Error('Falta activar las fotos de cardio en el servidor (020-cardio-fotos.sql).') : e
+}
+
+/** Sube la foto de una sesión de cardio y la enlaza con ella. Devuelve la ruta guardada. */
+export async function setCardioPhoto(userId: string, cardioId: string, file: File, shared: boolean, oldPath?: string | null) {
+  const blob = await compress(file)
+  const path = `${userId}/cardio-${cardioId}-${Date.now()}.jpg`
+  const up = await supabase.storage.from(BUCKET).upload(path, blob, { contentType: 'image/jpeg' })
+  if (up.error) throw up.error
+  const { error } = await supabase.from('cardio_sessions').update({ photo_path: path, photo_shared: shared }).eq('id', cardioId)
+  if (error) {
+    await supabase.storage.from(BUCKET).remove([path])
+    throw cardioErr(error)
+  }
+  if (oldPath) await supabase.storage.from(BUCKET).remove([oldPath])
+  return path
+}
+
+export async function removeCardioPhoto(cardioId: string, path: string) {
+  await supabase.storage.from(BUCKET).remove([path])
+  await supabase.from('cardio_sessions').update({ photo_path: null }).eq('id', cardioId)
+}
+
+export async function setCardioPhotoShared(cardioId: string, shared: boolean) {
+  const { error } = await supabase.from('cardio_sessions').update({ photo_shared: shared }).eq('id', cardioId)
+  if (error) throw cardioErr(error)
+}
+
 /** Enlace temporal (1 hora) para ver una foto privada. */
 export async function photoUrl(path: string) {
   const { data } = await supabase.storage.from(BUCKET).createSignedUrl(path, 3600)

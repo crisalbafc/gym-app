@@ -11,6 +11,14 @@ import { errMsg, fmtDate, round } from '../lib/utils'
 type FeedItem = {
   workout_id: string; display_name: string; workout_name: string | null; started_at: string
   photo_path: string; sets: number; volume: number; is_me: boolean
+  is_cardio?: boolean; cardio_km?: number | null; cardio_secs?: number | null
+}
+
+/** "8,5 km" en el cardio, "12 series" en las pesas */
+function feedInfo(i: FeedItem) {
+  if (!i.is_cardio) return `${i.sets} series`
+  if (i.cardio_km) return `${round(+i.cardio_km, 2)} km`
+  return i.cardio_secs ? `${Math.round(i.cardio_secs / 60)} min` : (i.workout_name || 'Cardio')
 }
 
 function GroupPhotos({ groupId }: { groupId: string }) {
@@ -32,7 +40,7 @@ function GroupPhotos({ groupId }: { groupId: string }) {
     <>
       <SectionTitle>Fotos del grupo</SectionTitle>
       {items === null ? <Empty>Cargando…</Empty> : items.length === 0 ? (
-        <Card><p className="text-sm text-zinc-400 flex gap-2"><Camera size={18} className="shrink-0" />Aún no hay fotos. Al terminar un entreno podrás hacerte una y la verá todo el grupo.</p></Card>
+        <Card><p className="text-sm text-zinc-400 flex gap-2"><Camera size={18} className="shrink-0" />Aún no hay fotos. Al terminar un entreno o apuntar una carrera podrás hacerte una y la verá todo el grupo.</p></Card>
       ) : (
         <div className="grid grid-cols-2 gap-2">
           {items.map((i) => (
@@ -42,7 +50,7 @@ function GroupPhotos({ groupId }: { groupId: string }) {
                 : <div className="w-full aspect-square bg-zinc-800" />}
               <div className="p-2">
                 <div className="text-sm font-semibold truncate">{i.is_me ? 'Tú' : i.display_name}</div>
-                <div className="text-xs text-zinc-500 truncate">{fmtDate(i.started_at)} · {i.sets} series</div>
+                <div className="text-xs text-zinc-500 truncate">{fmtDate(i.started_at)} · {i.is_cardio ? `${i.workout_name || 'Cardio'} · ` : ''}{feedInfo(i)}</div>
               </div>
             </button>
           ))}
@@ -55,7 +63,7 @@ function GroupPhotos({ groupId }: { groupId: string }) {
             <img src={urls[i.photo_path]} alt={`Foto de ${i.display_name}`} className="max-h-[75vh] max-w-full rounded-2xl object-contain" />
             <div className="mt-3 text-center">
               <div className="font-bold">{i.is_me ? 'Tú' : i.display_name}{i.workout_name ? ` · ${i.workout_name}` : ''}</div>
-              <div className="text-sm text-zinc-400">{fmtDate(i.started_at, { weekday: 'long', day: 'numeric', month: 'long' })} · {i.sets} series</div>
+              <div className="text-sm text-zinc-400">{fmtDate(i.started_at, { weekday: 'long', day: 'numeric', month: 'long' })} · {feedInfo(i)}</div>
               <div className="text-xs text-zinc-500 mt-2">Toca para cerrar</div>
             </div>
           </div>

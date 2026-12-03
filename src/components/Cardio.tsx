@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Footprints, Bike, Trash2, Pencil, Mountain, Heart, Gauge, Zap, Timer } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Footprints, Bike, Trash2, Pencil, Mountain, Heart, Gauge, Zap, Timer, Camera } from 'lucide-react'
 import { supabase, me } from '../supabase'
+import { useApp } from '../App'
 import { Button, Card, Empty, ErrorText, Input, Segmented, SectionTitle, Sheet } from './ui'
+import { PhotoButtons, ShareToggle } from './WorkoutPhoto'
+import { deletePhotoFile, photoUrl, removeCardioPhoto, setCardioPhoto, setCardioPhotoShared } from '../lib/photos'
 import { errMsg, fmtDay, isoDay, num, round } from '../lib/utils'
 
 export type Sport = 'correr' | 'ciclismo'
@@ -12,6 +15,7 @@ export type CardioSession = {
   quality_type: 'series' | 'progresiones' | 'fartlek' | 'cuestas' | 'otro' | null
   details: string | null; duration_s: number | null; distance_km: number | null; avg_pace_s: number | null
   hr_max: number | null; elevation_m: number | null; incline_pct: number | null; power_w: number | null; notes: string | null
+  photo_path?: string | null; photo_shared?: boolean
 }
 
 export const KIND_LABEL = { trote_suave: 'Trote suave', calidad: 'Calidad', tirada_larga: 'Tirada larga' } as const
@@ -67,10 +71,12 @@ export function CardioSheet({ open, session, onClose, onSaved }: { open: boolean
   const [f, setF] = useState<Form>(empty())
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // Sesión recién apuntada: se enseña el resumen con la opción de foto
+  const [done, setDone] = useState<CardioSession | null>(null)
 
   useEffect(() => {
     if (!open) return
-    setError(null)
+    setError(null); setDone(null)
     if (!session) return setF(empty())
     setF({
       sport: session.sport === 'ciclismo' ? 'ciclismo' : 'correr', day: session.day,
@@ -106,17 +112,23 @@ export function CardioSheet({ open, session, onClose, onSaved }: { open: boolean
       power_w: !run && f.power.trim() ? Math.round(num(f.power)) : null,
       notes: f.notes.trim() || null,
     }
-    const { error } = session
-      ? await supabase.from('cardio_sessions').update(row).eq('id', session.id)
-      : await supabase.from('cardio_sessions').insert(row)
+    const { data, error } = session
+      ? await supabase.from('cardio_sessions').update(row).eq('id', session.id).select().single()
+      : await supabase.from('cardio_sessions').insert(row).select().single()
     setBusy(false)
     if (error) return setError(errMsg(error).includes('cardio_sessions') ? 'Falta activar el cardio en el servidor (018-cardio.sql).' : errMsg(error))
-    onSaved(); onClose()
+    onSaved()
+    // Al apuntar una sesión nueva, como al terminar un entreno: resumen + foto
+    if (!session && data) return setDone(data as CardioSession)
+    onClose()
   }
+
+  if (done) return <CardioFinish open={open} session={done} onDone={onClose} onChange={onSaved} />
 
   return (
     <Sheet open={open} onClose={onClose} title={session ? 'Editar cardio' : 'Apuntar cardio'}>
       <div className="space-y-4">
+        {session && <CardioPhoto session={session} onChange={onSaved} />}
         <Segmented value={f.sport} onChange={(s) => setF({ ...f, sport: s, surface: s === 'correr' ? 'exterior' : 'indoor' })}
           options={[{ value: 'correr', label: '🏃 Correr' }, { value: 'ciclismo', label: '🚴 Ciclismo' }]} />
 
@@ -164,6 +176,125 @@ export function CardioSheet({ open, session, onClose, onSaved }: { open: boolean
   )
 }
 
+const DONE_RUN = [
+  '¡Carrera completada! Kilómetros al banco. 🏃‍♂️💨',
+  'Hecho. Cada salida suma. 👟',
+  '¡Buen trabajo! Las piernas te lo agradecerán mañana (o no). 😅',
+  'Otra más en las piernas. Así se construye el fondo. 🧱',
+]
+const DONE_BIKE = [
+  '¡Sesión de bici completada! 🚴‍♂️💨',
+  'Pedaladas en el banco. Buen trabajo. 🔥',
+  'Hecho. Las piernas cada vez más fuertes. 💪',
+]
+
+/** Resumen al apuntar una sesión de cardio + opción de foto (como al terminar un entreno). */
+function CardioFinish({ open, session: s, onDone, onChange }: { open: boolean; session: CardioSession; onDone: () => void; onChange: () => void }) {
+  const { session } = useApp()
+  const [share, setShare] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [preview, setPreview] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const phrase = useMemo(() => { const l = s.sport === 'ciclismo' ? DONE_BIKE : DONE_RUN; return l[Math.floor(Math.random() * l.length)] }, [s.id, s.sport])
+
+  async function upload(file: File) {
+    setBusy(true); setError(null)
+    try {
+      await setCardioPhoto(session.user.id, s.id, file, share)
+      setPreview(URL.createObjectURL(file))
+      onChange()
+    } catch (e) {
+      setError(errMsg(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Sheet open={open} onClose={onDone} title="Resumen del cardio">
+      <div className="space-y-4">
+        <p className="text-xl font-extrabold text-accent text-center leading-snug">{phrase}</p>
+        <div className="rounded-2xl bg-zinc-800/60 p-3">
+          <div className="font-semibold">{cardioTitle(s)} <span className="text-zinc-500 font-normal text-sm">· {fmtDay(s.day)}</span></div>
+          {s.details && <div className="text-sm text-zinc-300">{s.details}</div>}
+          <CardioStats s={s} />
+        </div>
+
+        <div className="border-t border-zinc-800 pt-3 space-y-3">
+          {preview ? (
+            <>
+              <img src={preview} alt="Foto del cardio" className="w-full max-h-96 object-cover rounded-2xl" />
+              <p className="text-accent font-semibold text-center">¡Foto guardada!{share ? ' Tu grupo ya puede verla.' : ''}</p>
+              <Button className="w-full" onClick={onDone}>Listo</Button>
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-zinc-400">¿Te haces una foto para recordar {s.sport === 'ciclismo' ? 'esta salida' : 'esta carrera'}?</p>
+              <ShareToggle value={share} onChange={setShare} />
+              <PhotoButtons onFile={upload} busy={busy} />
+              <ErrorText error={error} />
+              <Button variant="ghost" className="w-full" onClick={onDone} disabled={busy}>Terminar sin foto</Button>
+            </>
+          )}
+        </div>
+      </div>
+    </Sheet>
+  )
+}
+
+/** Foto de una sesión ya apuntada: ver, añadir, cambiar, quitar, compartir. */
+function CardioPhoto({ session: s, onChange }: { session: CardioSession; onChange: () => void }) {
+  const { session } = useApp()
+  const [path, setPath] = useState<string | null>(s.photo_path ?? null)
+  const [shared, setShared] = useState(s.photo_shared ?? true)
+  const [url, setUrl] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => { setPath(s.photo_path ?? null); setShared(s.photo_shared ?? true) }, [s.id, s.photo_path, s.photo_shared])
+  useEffect(() => {
+    setUrl(null)
+    if (path) photoUrl(path).then(setUrl)
+  }, [path])
+
+  async function upload(file: File) {
+    setBusy(true); setError(null)
+    try { setPath(await setCardioPhoto(session.user.id, s.id, file, shared, path)); onChange() }
+    catch (e) { setError(errMsg(e)) }
+    finally { setBusy(false) }
+  }
+  async function remove() {
+    if (!path || !confirm('¿Quitar la foto de esta sesión?')) return
+    await removeCardioPhoto(s.id, path)
+    setPath(null); onChange()
+  }
+  async function toggle(v: boolean) {
+    try { await setCardioPhotoShared(s.id, v); setShared(v); onChange() } catch (e) { setError(errMsg(e)) }
+  }
+
+  if (!path) {
+    return (
+      <div className="space-y-2">
+        <div className="text-sm text-zinc-400">Foto</div>
+        <PhotoButtons onFile={upload} busy={busy} compact />
+        <ErrorText error={error} />
+      </div>
+    )
+  }
+  return (
+    <div className="space-y-2">
+      {url ? <img src={url} alt="Foto del cardio" className="w-full max-h-96 object-cover rounded-2xl" />
+        : <div className="h-48 rounded-2xl bg-zinc-800 animate-pulse" />}
+      <ShareToggle value={shared} onChange={toggle} />
+      <div className="flex gap-2">
+        <div className="flex-1"><PhotoButtons onFile={upload} busy={busy} compact /></div>
+        <Button variant="danger" onClick={remove} aria-label="Quitar foto"><Trash2 size={18} /></Button>
+      </div>
+      <ErrorText error={error} />
+    </div>
+  )
+}
+
 /** Resumen de una sesión en una línea de datos */
 export function CardioStats({ s }: { s: CardioSession }) {
   const item = (icon: React.ReactNode, text: string) => <span className="flex items-center gap-1">{icon}{text}</span>
@@ -202,6 +333,7 @@ export function CardioList({ refresh = 0 }: { refresh?: number }) {
 
   async function remove(s: CardioSession) {
     if (!confirm('¿Borrar esta sesión de cardio?')) return
+    if (s.photo_path) await deletePhotoFile(s.photo_path)
     await supabase.from('cardio_sessions').delete().eq('id', s.id); load()
   }
 
@@ -216,7 +348,8 @@ export function CardioList({ refresh = 0 }: { refresh?: number }) {
               {s.sport === 'ciclismo' ? <Bike size={20} /> : <Footprints size={20} />}
             </div>
             <div className="flex-1 min-w-0">
-              <div className="font-semibold truncate">{cardioTitle(s)} <span className="text-zinc-500 font-normal text-sm">· {fmtDay(s.day)}</span></div>
+              <div className="font-semibold truncate">{cardioTitle(s)} <span className="text-zinc-500 font-normal text-sm">· {fmtDay(s.day)}</span>
+                {s.photo_path && <Camera size={14} className="inline ml-1.5 -mt-0.5 text-accent" aria-label="Tiene foto" />}</div>
               {s.details && <div className="text-sm text-zinc-300 truncate">{s.details}</div>}
               <CardioStats s={s} />
             </div>
